@@ -52,7 +52,8 @@ Decisions taken by the code at run time, not by hand:
 - **Sector term — kept per sector.** A sector's own fit is used only for sectors whose peers it
   predicts better than the global fit on *both* tests. On this snapshot only **Dexs** passes
   (WF 1.2641 vs 1.7111; LOO 1.5979 vs 1.6642), so Dexs rows use the Dexs fit (20 rows) and every
-  other sector uses the global fit. The dashboard prints which fit each row used.
+  other sector uses the global fit. The dashboard prints which fit each row used (hero cards
+  and every detail view).
 - **Growth term — dropped.** The 7-day-change tilt (fitted coefficient −0.0371) fails
   leave-one-out, so it is not used; 7d change is still shown per row for the reader.
 - **Launch odds** are the sector's tokenisation base rate in the snapshot — the share of that
@@ -159,9 +160,13 @@ deterministic (slug tie-breaks) and no clock or randomness is used.
   number on the board is computed from the snapshot at run time by `main.ts` → `lib/model.ts`.
 - The validation scores above are printed by the program itself on every run.
 - Screenshots are real renders of the built dashboard (headless Chromium, 1280×900):
-  `1-board.jpg` (integrity strip + hero versus + filter pills + top of the board),
-  `2-detail.jpg` (Bittensor dTAO detail: scenario range, cap note, versus, farm plan),
+  `1-board.jpg` (integrity strip + hero versus + one-line sector/search/sort controls + the top
+  of the board with Bear / Base / Bull scenario columns and a per-row range bar),
+  `2-detail.jpg` (Bittensor dTAO detail: Bear / Base / Bull scenarios, cap note, versus, farm
+  plan, and a peer table — the protocol against its sector's top peers by TVL),
   `3-filtered.jpg` (Dexs sector filter applied — the full sector versus board).
+  The dashboard itself is unchanged in substance since v2 — same generated `data.js`, same
+  board bytes; v3 only presents it denser (a sector dropdown replaces 34 filter pills).
 - `vendor/makefun-board.ts` is the kit's file, unmodified.
 
 ## Layout
