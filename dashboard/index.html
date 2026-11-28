@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sector Showdown — Token Launch Radar</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <h1>SECTOR <span>SHOWDOWN</span></h1>
+    <p class="tag">The token launch radar that judges protocols against their own sector first. 200 pre-token protocols, fitted peer values, one winner per sector.</p>
+    <div id="integrity" class="strip"></div>
+  </div>
+</header>
+
+<section class="wrap hero-block">
+  <h2>Showdown of the Day</h2>
+  <p id="hero-sub" class="sub"></p>
+  <div id="hero" class="versus"></div>
+</section>
+
+<section class="wrap">
+  <h2>Pemenang per Sektor — Sector Winners</h2>
+  <div id="winners" class="winners"></div>
+</section>
+
+<section class="wrap">
+  <h2>The Board — 200 pre-token protocols</h2>
+  <div class="controls">
+    <div id="filters" class="pills"></div>
+    <input id="q" type="search" placeholder="Search protocol or chain…" aria-label="Search">
+    <select id="sort" aria-label="Sort board">
+      <option value="rank">Sort: Implied value (rank)</option>
+      <option value="tvl">Sort: TVL</option>
+      <option value="odds">Sort: Launch odds</option>
+      <option value="change">Sort: 7d change</option>
+      <option value="age">Sort: Age</option>
+    </select>
+  </div>
+  <p id="count" class="sub"></p>
+  <div class="tablebox">
+    <table id="board">
+      <thead><tr>
+        <th class="num">#</th><th>Protocol</th><th>Sector</th>
+        <th class="num">TVL</th><th class="num">7d %</th><th class="num">Implied value</th>
+        <th class="num">Launch odds</th><th class="num">Age</th><th>Fit</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</section>
+
+<section class="wrap" id="detail" hidden>
+  <h2 id="d-name"></h2>
+  <div id="d-body"></div>
+</section>
+
+<section class="wrap">
+  <h2>Already trading — kept off the board</h2>
+  <p class="sub">These protocols already have a token; the market prices them, so the radar never ranks them. Shown only to prove the separation.</p>
+  <div id="live" class="live"></div>
+</section>
+
+<footer class="wrap foot">
+  <p id="model-note"></p>
+  <p>Implied value is this entry's own claim from the sealed snapshot's figures — not a prediction that a token will launch, and not financial advice.</p>
+</footer>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
