@@ -24,7 +24,8 @@
 <section class="wrap">
   <h2>The Board — 200 pre-token protocols</h2>
   <div class="controls">
-    <div id="filters" class="pills"></div>
+    <label class="clabel" for="sector">Sector</label>
+    <select id="sector" aria-label="Filter by sector"></select>
     <input id="q" type="search" placeholder="Search protocol or chain…" aria-label="Search">
     <select id="sort" aria-label="Sort board">
       <option value="rank">Sort: Implied value (rank)</option>
@@ -33,18 +34,20 @@
       <option value="change">Sort: 7d change</option>
       <option value="age">Sort: Age</option>
     </select>
+    <span id="count" class="count"></span>
   </div>
-  <p id="count" class="sub"></p>
   <div class="tablebox">
     <table id="board">
       <thead><tr>
         <th class="num">#</th><th>Protocol</th><th>Sector</th>
-        <th class="num">TVL</th><th class="num">7d %</th><th class="num">Implied value — base · range</th>
-        <th class="num">Launch odds</th><th class="num">Age</th><th>Fit</th>
+        <th class="num">TVL</th><th class="num">7d %</th>
+        <th class="num">Bear</th><th class="num">Base</th><th class="num">Bull</th><th>Scenario range</th>
+        <th class="num">Launch odds</th><th class="num">Age</th>
       </tr></thead>
       <tbody></tbody>
     </table>
   </div>
+  <p class="sub">Bear / Base / Bull are one model, three scenarios: the base case scaled by the fit's own held-out error. Rankings use the base case. Click any row for its farm plan, model breakdown and sector peer table.</p>
 </section>
 
 <section class="wrap">

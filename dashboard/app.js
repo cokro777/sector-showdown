@@ -28,12 +28,8 @@
       ${sectorBadge(r.sector)} ${r.sector_winner ? '<span class="badge gold">Terbaik di Sektor</span>' : ''}
       <h3>#${r.rank} ${r.name}</h3>
       <div class="big">${money(r.implied_value_usd)} implied</div>
-      <div class="rng">scenario range ${rng(r)}</div>
-      <table>
-        <tr><td>TVL</td><td>${money(r.tvl_usd)}</td><td>7d change</td><td>${r.change_7d === null ? '—' : r.change_7d.toFixed(1) + '%'}</td></tr>
-        <tr><td>Launch odds</td><td>${Math.round(r.launch_odds * 100)}%</td><td>Chains</td><td>${r.chains.slice(0, 2).join(', ') || '—'}</td></tr>
-        <tr><td>Fit used</td><td>${r.fit} fit</td><td>Age</td><td>${age(r.age_days)}</td></tr>
-      </table>
+      <div class="rng">Bear ${money(r.implied_value_low_usd)} · Bull ${money(r.implied_value_high_usd)}</div>
+      <div class="vstats">TVL <b>${money(r.tvl_usd)}</b> · Odds <b>${Math.round(r.launch_odds * 100)}%</b> · 7d <b>${r.change_7d === null ? '—' : r.change_7d.toFixed(1) + '%'}</b> · ${r.fit} fit · ${age(r.age_days)}</div>
       <p><button class="pill" data-open="${r.slug}">Farm plan &amp; detail →</button></p>
     </article>`).join('');
 
@@ -45,13 +41,21 @@
       <div class="wv">${money(w.implied_value_usd)} implied (${rng(w)}) · ${s.rows} contenders · sector TVL ${money(s.total_tvl_usd)}</div></div>`;
   }).join('');
 
-  // Filters + board.
+  // Filters + board. One compact control line: sector dropdown (all 34 sectors + All),
+  // search, sort — the pills of v2 ate the first screen; the board itself is the evidence.
   let sector = 'ALL';
-  const pills = ['ALL', ...R.sectors.map((s) => s.sector)];
-  $('#filters').innerHTML = pills.map((s) => {
-    const n = s === 'ALL' ? R.board_size : R.sectors.find((x) => x.sector === s).rows;
-    return `<button class="pill" data-sector="${s}" aria-pressed="${s === 'ALL'}">${s !== 'ALL' ? `<span class="dot" style="background:hsl(${hue(s)},60%,45%)"></span>` : ''}${s === 'ALL' ? 'All sectors' : s} (${n})</button>`;
-  }).join('');
+  $('#sector').innerHTML =
+    `<option value="ALL">All sectors (${R.board_size})</option>` +
+    R.sectors.map((s) => `<option value="${s.sector}">${s.sector} (${s.rows})</option>`).join('');
+
+  // Scenario range bar: the row's Bear–Bull span on one shared log scale, dot = base case.
+  const logMin = Math.log(Math.min(...R.rows.map((r) => r.implied_value_low_usd)));
+  const logSpan = Math.log(Math.max(...R.rows.map((r) => r.implied_value_high_usd))) - logMin;
+  const lpct = (v) => Math.round((Math.log(v) - logMin) / logSpan * 100);
+  const rangeBar = (r) => {
+    const lo = lpct(r.implied_value_low_usd), hi = lpct(r.implied_value_high_usd), base = lpct(r.implied_value_usd);
+    return `<span class="rbar" title="Bear ${money(r.implied_value_low_usd)} — Base ${money(r.implied_value_usd)} — Bull ${money(r.implied_value_high_usd)}"><i style="left:${lo}%;width:${Math.max(3, hi - lo)}%"></i><b style="left:${base}%"></b></span>`;
+  };
 
   function render() {
     const q = $('#q').value.trim().toLowerCase();
@@ -60,18 +64,20 @@
       (q === '' || r.name.toLowerCase().includes(q) || r.slug.includes(q) || r.chains.join(' ').toLowerCase().includes(q)));
     const key = { rank: (r) => -r.implied_value_usd, tvl: (r) => -r.tvl_usd, odds: (r) => -r.launch_odds, change: (r) => -(r.change_7d ?? -999), age: (r) => -(r.age_days ?? -1) }[sort];
     rows = [...rows].sort((a, b) => key(a) - key(b));
-    $('#count').textContent = `Showing ${rows.length} of ${R.board_size} protocols${sector === 'ALL' ? '' : ' in ' + sector}. Click any row for its farm plan, model breakdown and sector versus.`;
+    $('#count').textContent = `${rows.length} of ${R.board_size}${sector === 'ALL' ? '' : ' in ' + sector}`;
     document.querySelector('#board tbody').innerHTML = rows.map((r) => `
       <tr data-open="${r.slug}" class="${r.sector_winner ? 'winrow' : ''}">
         <td class="num">${r.rank}</td>
-        <td><b>${r.name}</b>${r.sector_winner ? ' <span class="badge gold">Terbaik di Sektor</span>' : ''}</td>
+        <td><b>${r.name}</b>${r.sector_winner ? ' <span class="badge gold">★ Terbaik di Sektor</span>' : ''}</td>
         <td>${sectorBadge(r.sector)}</td>
         <td class="num">${money(r.tvl_usd)}</td>
         <td class="num">${pct(r.change_7d)}</td>
-        <td class="num"><b>${money(r.implied_value_usd)}</b> <span class="rng">(${rng(r)})</span></td>
+        <td class="num bear">${money(r.implied_value_low_usd)}</td>
+        <td class="num"><b>${money(r.implied_value_usd)}</b></td>
+        <td class="num bull">${money(r.implied_value_high_usd)}</td>
+        <td>${rangeBar(r)}</td>
         <td class="num">${Math.round(r.launch_odds * 100)}%</td>
         <td class="num">${age(r.age_days)}</td>
-        <td>${r.fit}</td>
       </tr>`).join('');
     bindOpen();
   }
@@ -81,14 +87,27 @@
     if (!r) return;
     const versus = R.rows.filter((x) => x.sector === r.sector).slice(0, 3);
     const max = Math.max(...versus.map((x) => x.implied_value_usd));
+    // Peer comparison: this protocol vs the sector's top peers by TVL (top 5, itself always in).
+    const byTvl = R.rows.filter((x) => x.sector === r.sector).slice().sort((a, b) => b.tvl_usd - a.tvl_usd);
+    const peers = byTvl.slice(0, 5);
+    if (!peers.some((x) => x.slug === r.slug)) peers.push(r);
+    const peerRows = peers.map((x) => `
+        <tr class="${x.slug === r.slug ? 'selfrow' : ''}" data-open="${x.slug}">
+          <td>${x.sector_winner ? '★ ' : ''}<b>${x.name}</b>${x.sector_winner ? ' <span class="badge gold">Terbaik di Sektor</span>' : ''}${x.slug === r.slug ? ' <span class="badge self">this one</span>' : ''}</td>
+          <td class="num">${money(x.tvl_usd)}</td>
+          <td class="num">${money(x.implied_value_usd)}</td>
+          <td class="num">${Math.round(x.launch_odds * 100)}%</td>
+          <td class="num">#${x.rank}</td>
+        </tr>`).join('');
     $('#d-name').innerHTML = `${r.name} ${sectorBadge(r.sector)} ${r.sector_winner ? '<span class="badge gold">Terbaik di Sektor</span>' : ''}`;
     $('#d-body').innerHTML = `<div class="dgrid">
       <div><h3>Model breakdown</h3><table>
         <tr><td>Board rank</td><td>#${r.rank} of ${R.board_size}</td></tr>
         <tr><td>Sector rank</td><td>#${r.sector_rank} in ${r.sector}</td></tr>
         <tr><td>TVL</td><td>${money(r.tvl_usd)}</td></tr>
-        <tr><td>Implied value (base case)</td><td>${money(r.implied_value_usd)}</td></tr>
-        <tr><td>Scenario range (low–high)</td><td>${rng(r)}</td></tr>
+        <tr class="scen bear"><td>Scenario — Bear</td><td>${money(r.implied_value_low_usd)}</td></tr>
+        <tr class="scen"><td>Scenario — Base (ranked on this)</td><td>${money(r.implied_value_usd)}</td></tr>
+        <tr class="scen bull"><td>Scenario — Bull</td><td>${money(r.implied_value_high_usd)}</td></tr>
         <tr><td>Range from</td><td>base × e<sup>±${r.held_out_log_error}</sup> — held-out log error of the ${r.fit} fit</td></tr>
         <tr><td>Peer multiple cap</td><td>×${r.peer_max_multiple} of TVL${r.capped ? ' — this row is capped there: the raw fit priced it above every peer' : ' — richest multiple its fit\'s peers trade at; this row sits below it'}</td></tr>
         <tr><td>Fit used</td><td>${r.fit} fit</td></tr>
@@ -101,7 +120,12 @@
       </div>
       <div><h3>Farm plan — ${r.farm_steps.length} steps</h3>
         <ol class="steps">${r.farm_steps.map((s) => `<li>${s}</li>`).join('')}</ol></div>
-    </div>`;
+    </div>
+    <h3>Peer comparison — ${r.name} vs the top of ${r.sector} by TVL</h3>
+    <table class="peers">
+      <thead><tr><th>Protocol</th><th class="num">TVL</th><th class="num">Implied base</th><th class="num">Launch odds</th><th class="num">Board rank</th></tr></thead>
+      <tbody>${peerRows}</tbody>
+    </table>`;
     const d = $('#detail');
     d.hidden = false;
     d.scrollIntoView({ behavior: 'auto', block: 'start' });
@@ -111,11 +135,10 @@
     document.querySelectorAll('[data-open]').forEach((el) =>
       el.addEventListener('click', () => openDetail(el.getAttribute('data-open'))));
   }
-  document.querySelectorAll('#filters .pill').forEach((b) => b.addEventListener('click', () => {
-    sector = b.getAttribute('data-sector');
-    document.querySelectorAll('#filters .pill').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  $('#sector').addEventListener('change', () => {
+    sector = $('#sector').value;
     render();
-  }));
+  });
   $('#q').addEventListener('input', render);
   $('#sort').addEventListener('change', render);
 
