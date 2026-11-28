@@ -13,6 +13,19 @@
 // protocols in the snapshot that already carry a token (Laplace-smoothed toward the global share).
 // It is a base rate for "protocols like this usually end up tokenised", never a launch prediction.
 //
+// v2 — scenario ranges and an honesty cap on every implied value:
+//   - Each row's implied value is a BASE case (the fit's point estimate). Around it the row
+//     carries a low/high scenario range: base x e^(+/-e), where e is the held-out median
+//     absolute log error of the exact fit variant used for that row (leave-one-out over the
+//     global peer set for global rows; leave-one-out within the sector for sector-fit rows).
+//     The range is the model's own measured error, not a decorative band.
+//   - The base case is winsorised: it may not exceed TVL x (the richest market-cap/TVL
+//     multiple actually observed among the peers behind the fit used — the sector's own
+//     peers for a sector fit, all peers for the global fit). A fitted curve may extrapolate
+//     past anything the market has ever paid; the board refuses to print that as a value.
+//     (In v1 the Dexs slope of 1.78 priced Bittensor dTAO at 3.66x TVL while no Dexs peer
+//     trades above 3.18x TVL; v2 caps it at that observed 3.18x.)
+//
 // Board selection (exactly 200 rows):
 //   - every watchlist slug (the floor, 40 rows);
 //   - then pre-token protocols by TVL until 200, excluding: CEX category, versioned names
@@ -44,7 +57,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'sector-showdown-1';
+export const MODEL_VERSION = 'sector-showdown-2';
 export const BOARD_ROWS = 200;
 export const SECTOR_MIN_PEERS = 8;
 
@@ -80,6 +93,8 @@ export interface BoardRow {
   token_status: 'pre-token';
   age_days: number | null;
   implied_value_usd: number;
+  implied_value_low_usd: number;
+  implied_value_high_usd: number;
   sector: string;
   sector_rank: number;
   sector_winner: boolean;
@@ -90,6 +105,9 @@ export interface BoardRow {
     slope: number;
     growth_multiplier: number;
     peer_count: number;
+    held_out_log_error: number;
+    peer_max_multiple: number;
+    capped: boolean;
   };
   farm_steps: string[];
 }
@@ -97,19 +115,22 @@ export interface BoardRow {
 export interface RadarRow {
   rank: number; slug: string; name: string; sector: string; category: string | null;
   chains: string[]; tvl_usd: number; change_7d: number | null; age_days: number | null;
-  implied_value_usd: number; sector_rank: number; sector_winner: boolean; launch_odds: number;
-  fit: 'sector' | 'global'; farm_steps: string[];
+  implied_value_usd: number; implied_value_low_usd: number; implied_value_high_usd: number;
+  sector_rank: number; sector_winner: boolean; launch_odds: number;
+  fit: 'sector' | 'global'; held_out_log_error: number; peer_max_multiple: number; capped: boolean;
+  farm_steps: string[];
 }
 
 export interface SectorInfo {
   sector: string; rows: number; winner_slug: string; winner_name: string;
   total_tvl_usd: number; total_implied_usd: number; tokenised_rate: number;
+  peer_max_multiple: number | null;
 }
 
 export interface RadarData {
   as_of: string; source: string; floor_usd: number; model_version: string;
   watchlist_size: number; board_size: number; validation: Validation;
-  global_fit: Fit; sectors: SectorInfo[]; showdown_sector: string;
+  global_fit: Fit; global_peer_max_multiple: number; sectors: SectorInfo[]; showdown_sector: string;
   rows: RadarRow[]; live: { slug: string; name: string; sector: string; tvl_usd: number; mcap_usd: number | null }[];
 }
 
@@ -385,14 +406,43 @@ export function buildRadar(snapshot: Snapshot): BuiltRadar {
     .slice(0, BOARD_ROWS - chosen.size);
   for (const p of fill) chosen.set(p.slug, p);
 
+  // v2 honesty inputs, all computed from the peer record at run time:
+  // - peerMaxMult: the richest market-cap/TVL multiple observed among a peer set (rounded UP
+  //   at 4dp so the stored figure never understates the cap the gate re-checks).
+  // - held-out error per fit variant: leave-one-out median abs log error (global variant from
+  //   the validation summary; a kept sector's own within-sector LOO from its sector test).
+  const ceil4 = (n: number): number => Math.ceil(n * 1e4) / 1e4;
+  const peerMaxMult = (set: SnapshotProtocol[]): number =>
+    ceil4(Math.max(...set.map((q) => (q.mcap_usd as number) / q.tvl_usd)));
+  const globalMaxMult = peerMaxMult(peers);
+  const sectorMaxMult = new Map<string, number>();
+  const sectorLooErr = new Map<string, number>();
+  for (const t of validation.sector_tests) {
+    const set = peers.filter((q) => sectorOf(q) === t.sector);
+    if (set.length > 0) sectorMaxMult.set(t.sector, peerMaxMult(set));
+    if (Number.isFinite(t.loo_sector)) sectorLooErr.set(t.sector, t.loo_sector);
+  }
+
   const scored = [...chosen.values()].map((p) => {
     const sector = sectorOf(p);
     const useSector = keptSectors.has(sector) && sectorFits.has(sector);
     const fit = useSector ? sectorFits.get(sector)! : global;
     const g = p.change_7d === null ? 0 : Math.max(-60, Math.min(120, p.change_7d));
     const gMult = validation.growth_kept ? Math.exp(validation.growth_coef * g) : 1;
-    const implied = Math.max(1, Math.min(100_000_000_000_000, Math.round(Math.exp(fit.a + fit.b * Math.log(p.tvl_usd)) * gMult)));
-    return { p, sector, implied, fit, useSector, gMult, age: ageDays(snapshot.as_of, p.listed_at) };
+    // Base case: the fit's point estimate, winsorised at the richest multiple the peers
+    // behind this fit actually trade at — the curve may not outbid the whole peer record.
+    const maxMult = useSector ? sectorMaxMult.get(sector)! : globalMaxMult;
+    const cap = Math.floor(p.tvl_usd * maxMult);
+    const raw = Math.round(Math.exp(fit.a + fit.b * Math.log(p.tvl_usd)) * gMult);
+    const implied = Math.max(1, Math.min(100_000_000_000_000, raw, cap));
+    // Scenario range: base scaled by e^(+/- held-out error of the variant used).
+    const err = useSector ? (sectorLooErr.get(sector) ?? validation.leave_one_out.sector) : validation.leave_one_out.global;
+    const low = Math.max(1, Math.round(implied * Math.exp(-err)));
+    const high = Math.round(implied * Math.exp(err));
+    return {
+      p, sector, implied, low, high, fit, useSector, gMult, age: ageDays(snapshot.as_of, p.listed_at),
+      err, maxMult, capped: raw > cap,
+    };
   });
   scored.sort((a, b) => b.implied - a.implied || a.p.slug.localeCompare(b.p.slug));
 
@@ -404,11 +454,13 @@ export function buildRadar(snapshot: Snapshot): BuiltRadar {
       rank: i + 1, slug: s.p.slug, name: s.p.name, category: s.p.category, chains: s.p.chains,
       tvl_usd: s.p.tvl_usd, change_7d: s.p.change_7d, mcap_usd: s.p.mcap_usd, listed_at: s.p.listed_at,
       gecko_id: s.p.gecko_id, symbol: s.p.symbol, token_status: 'pre-token', age_days: s.age,
-      implied_value_usd: s.implied, sector: s.sector, sector_rank: sr, sector_winner: sr === 1,
+      implied_value_usd: s.implied, implied_value_low_usd: s.low, implied_value_high_usd: s.high,
+      sector: s.sector, sector_rank: sr, sector_winner: sr === 1,
       launch_odds: odds.get(s.sector) ?? 0,
       model: {
         fit: s.useSector ? 'sector' : 'global', intercept: round4(s.fit.a), slope: round4(s.fit.b),
         growth_multiplier: round4(s.gMult), peer_count: s.fit.n,
+        held_out_log_error: round4(s.err), peer_max_multiple: s.maxMult, capped: s.capped,
       },
       farm_steps: farmSteps(s.p, s.age),
     };
@@ -422,6 +474,7 @@ export function buildRadar(snapshot: Snapshot): BuiltRadar {
       total_tvl_usd: inSector.reduce((s, r) => s + r.tvl_usd, 0),
       total_implied_usd: inSector.reduce((s, r) => s + r.implied_value_usd, 0),
       tokenised_rate: odds.get(sector) ?? 0,
+      peer_max_multiple: sectorMaxMult.get(sector) ?? null,
     };
   }).sort((a, b) => b.total_implied_usd - a.total_implied_usd);
   const showdown = sectors.length > 0 ? sectors[0]!.sector : 'Uncategorised';
@@ -430,12 +483,15 @@ export function buildRadar(snapshot: Snapshot): BuiltRadar {
     as_of: snapshot.as_of, source: snapshot.source, floor_usd: snapshot.floor_usd,
     model_version: MODEL_VERSION, watchlist_size: snapshot.watchlist.length, board_size: board.length,
     validation, global_fit: { a: round4(global.a), b: round4(global.b), n: global.n },
+    global_peer_max_multiple: globalMaxMult,
     sectors, showdown_sector: showdown,
     rows: board.map((r) => ({
       rank: r.rank, slug: r.slug, name: r.name, sector: r.sector, category: r.category, chains: r.chains,
       tvl_usd: r.tvl_usd, change_7d: r.change_7d, age_days: r.age_days, implied_value_usd: r.implied_value_usd,
+      implied_value_low_usd: r.implied_value_low_usd, implied_value_high_usd: r.implied_value_high_usd,
       sector_rank: r.sector_rank, sector_winner: r.sector_winner, launch_odds: r.launch_odds,
-      fit: r.model.fit, farm_steps: r.farm_steps,
+      fit: r.model.fit, held_out_log_error: r.model.held_out_log_error,
+      peer_max_multiple: r.model.peer_max_multiple, capped: r.model.capped, farm_steps: r.farm_steps,
     })),
     live: snapshot.protocols.filter((p) => p.mcap_usd !== null)
       .sort((a, b) => (b.mcap_usd as number) - (a.mcap_usd as number)).slice(0, 24)
@@ -461,6 +517,15 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
     if (r.farm_steps.length < 3 || r.farm_steps.length > 12) return `${r.slug} has ${r.farm_steps.length} farm steps`;
     for (const s of r.farm_steps) if (s.length < 20 || s.length > 600) return `${r.slug} has a farm step of ${s.length} chars`;
     if (!Number.isSafeInteger(r.implied_value_usd) || r.implied_value_usd <= 0) return `${r.slug} implied value ${r.implied_value_usd}`;
+    // v2 scenario-range invariants: low <= base <= high, all positive whole dollars, and the
+    // base case's multiple of TVL never exceeds the richest multiple observed in its peer set.
+    if (!Number.isSafeInteger(r.implied_value_low_usd) || !Number.isSafeInteger(r.implied_value_high_usd)) return `${r.slug} scenario range is not whole dollars`;
+    if (r.implied_value_low_usd <= 0 || r.implied_value_low_usd > r.implied_value_usd || r.implied_value_high_usd < r.implied_value_usd) {
+      return `${r.slug} scenario range ${r.implied_value_low_usd}..${r.implied_value_high_usd} does not bracket base ${r.implied_value_usd}`;
+    }
+    if (r.implied_value_usd > Math.floor(r.tvl_usd * r.model.peer_max_multiple)) {
+      return `${r.slug} implied multiple ${(r.implied_value_usd / r.tvl_usd).toFixed(4)} exceeds peer max ${r.model.peer_max_multiple}`;
+    }
   }
   return null;
 }
