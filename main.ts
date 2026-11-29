@@ -83,6 +83,8 @@ process.stdout.write(
   `sector showdown: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} watchlist, ${board.length} rows, ${radar.sectors.length} sectors\n` +
   `sector showdown: validation walk-forward global=${v.walk_forward.global} sector=${v.walk_forward.sector} growth=${v.walk_forward.growth} sector+growth=${v.walk_forward.sector_growth}; ` +
   `leave-one-out global=${v.leave_one_out.global} sector=${v.leave_one_out.sector} growth=${v.leave_one_out.growth} sector+growth=${v.leave_one_out.sector_growth}; ` +
-  `sector term ${v.sector_kept ? 'KEPT' : 'dropped'}, growth term ${v.growth_kept ? 'KEPT' : 'dropped'} (coef ${v.growth_coef})\n` +
+  `combined (predictor actually used) walk-forward predecessor=${v.combined.baseline.walk_forward} intercept=${v.combined.intercept.walk_forward}; ` +
+  `leave-one-out predecessor=${v.combined.baseline.leave_one_out} intercept=${v.combined.intercept.leave_one_out}; ` +
+  `intercept term applied to ${v.intercept_shifts.length} sectors (${v.intercept_shifts.map((s) => s.sector).join(', ')}), growth term ${v.growth_kept ? 'KEPT' : 'dropped'} (coef ${v.growth_coef})\n` +
   `sector showdown: wrote board.json, data.js, dashboard (${dash.length} files), screenshots (${shots.length}) and dossier.json to ${out}\n`,
 );
