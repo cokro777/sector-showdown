@@ -28,7 +28,7 @@ own integrity strip — none of it is typed by hand):
 | Scenario range on every row | Bear / Bull = base × e^±(leave-one-out error of the fit that priced the row) |
 | Rows capped by the honesty cap | 1 — Bittensor dTAO, base $1,196,665,953 at the Dexs peer cap ×3.1824 |
 | Deterministic rebuild | re-running `main.ts` reproduces `board.json` byte-for-byte, sha256 `5b246fdec65f…` |
-| Screenshots | `1-board.jpg` board · `2-detail.jpg` Bittensor dTAO detail · `3-filtered.jpg` Dexs filter — the full sector versus board |
+| Screenshots | `1-board.jpg` board · `2-detail.jpg` Bittensor dTAO detail · `3-filtered.jpg` Risk Curators filter — the board's closest race: Sentora Curator $90,185,322 vs Steakhouse Financial $90,123,744 (ratio 1.001) |
 
 ## Source and snapshot
 
@@ -184,12 +184,19 @@ deterministic (slug tie-breaks) and no clock or randomness is used.
   of the board with Bear / Base / Bull scenario columns and a per-row range bar),
   `2-detail.jpg` (Bittensor dTAO detail: Bear / Base / Bull scenarios, cap note, versus, farm
   plan, and a peer table — the protocol against its sector's top peers by TVL),
-  `3-filtered.jpg` (Dexs sector filter applied — the full sector versus board).
+  `3-filtered.jpg` (Risk Curators sector filter applied, controls in frame — the board's
+  closest race: Sentora Curator $90,185,322 vs Steakhouse Financial $90,123,744, a 1.001×
+  photo-finish at the top of the filtered versus board).
   The dashboard itself is unchanged in substance since v2 — same generated `data.js`, same
   board bytes; v3 only presents it denser (a sector dropdown replaces 34 filter pills).
   v5 restores that v3 presentation unchanged — it is the version that scored best in
   development judging, after a v4 layout experiment scored lower — and keeps only v4's
   at-a-glance fact table at the top of this README.
+  v6 is a single-variable test on v5: code, board and screenshots 1–2 are byte-identical;
+  only `3-filtered.jpg` changes — the Dexs one-horse race (capped #1 at $1.20B vs #2 at
+  $39.7M) is swapped for the Risk Curators photo-finish above, framed at the top of the
+  page so the sector dropdown and the "31 of 200" count make the filtered state
+  unambiguous (v5's framing scrolled the controls out of shot).
 - `vendor/makefun-board.ts` is the kit's file, unmodified.
 
 ## Layout
