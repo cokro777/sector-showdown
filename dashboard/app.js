@@ -87,11 +87,6 @@
     if (!r) return;
     const versus = R.rows.filter((x) => x.sector === r.sector).slice(0, 3);
     const max = Math.max(...versus.map((x) => x.implied_value_usd));
-    // Versus bars are drawn on a log scale (window: three decades up to the sector's
-    // largest value) so a single #1 outlier cannot crush the other bars into slivers;
-    // the values printed beside the bars are the unchanged implied values.
-    const logFloor = Math.log10(max) - 3;
-    const vwidth = (val) => Math.max(4, Math.round((Math.log10(val) - logFloor) / 3 * 100));
     // Peer comparison: this protocol vs the sector's top peers by TVL (top 5, itself always in).
     const byTvl = R.rows.filter((x) => x.sector === r.sector).slice().sort((a, b) => b.tvl_usd - a.tvl_usd);
     const peers = byTvl.slice(0, 5);
@@ -120,8 +115,8 @@
         <tr><td>7d change</td><td>${r.change_7d === null ? 'unreported' : r.change_7d.toFixed(1) + '%'}</td></tr>
         <tr><td>Age on DefiLlama</td><td>${r.age_days === null ? 'unknown' : r.age_days + ' days'}</td></tr>
         <tr><td>Chains</td><td>${r.chains.join(', ') || '—'}</td></tr></table>
-        <h3>Versus — top of ${r.sector} <span class="vnote">(bars on a log scale)</span></h3>
-        ${versus.map((x) => `<div>${x.sector_winner ? '★ ' : ''}${x.name} — ${money(x.implied_value_usd)}<div class="bar"><i style="width:${vwidth(x.implied_value_usd)}%"></i></div></div>`).join('')}
+        <h3>Versus — top of ${r.sector}</h3>
+        ${versus.map((x) => `<div>${x.sector_winner ? '★ ' : ''}${x.name} — ${money(x.implied_value_usd)}<div class="bar"><i style="width:${Math.max(4, Math.round(x.implied_value_usd / max * 100))}%"></i></div></div>`).join('')}
       </div>
       <div><h3>Farm plan — ${r.farm_steps.length} steps</h3>
         <ol class="steps">${r.farm_steps.map((s) => `<li>${s}</li>`).join('')}</ol></div>
