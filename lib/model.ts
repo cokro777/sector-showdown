@@ -26,6 +26,25 @@
 //     (In v1 the Dexs slope of 1.78 priced Bittensor dTAO at 3.66x TVL while no Dexs peer
 //     trades above 3.18x TVL; v2 caps it at that observed 3.18x.)
 //
+// v11 — one shared slope, per-sector intercepts (the binary cliff was the problem):
+//   The v2 rule is all-or-nothing: a sector's own full fit is used only if it beats the
+//   global fit on BOTH tests, so on this snapshot only Dexs (11 peers, slope 1.78) is
+//   priced by its own curve and the other 180 board rows get zero sector information —
+//   and the kept Dexs slope is exactly the extrapolation v2 then has to cap. v11 instead
+//   fits ONE slope on all 128 peers and gives every sector with at least SECTOR_MIN_PEERS
+//   peers an intercept of its own: the sector peers' mean log residual on the shared
+//   line, shrunk toward the global intercept by n/(n+10). A sector price in v11 is that
+//   intercept on the shared slope — the row's model fields carry the exact intercept and
+//   slope used. The change was adopted only after it beat the predecessor rule on the
+//   combined held-out scores (every peer scored by the predictor production would
+//   actually use, all decisions derived from the training fold only): walk-forward
+//   1.6730 -> 1.5722 and leave-one-out 1.2517 -> 1.2243, both printed in the validation
+//   record. (A fuller shrinkage that also blended slopes was tested first and rejected:
+//   it improved walk-forward but worsened leave-one-out.) Scenario ranges and the cap
+//   follow the same rule as v2, with the fit behind a sector-priced row being its
+//   sector's peers and the range error that sector's leave-one-out error under the
+//   shifted predictor.
+//
 // Board selection (exactly 200 rows):
 //   - every watchlist slug (the floor, 40 rows);
 //   - then pre-token protocols by TVL until 200, excluding: CEX category, versioned names
@@ -57,7 +76,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'sector-showdown-2';
+export const MODEL_VERSION = 'sector-showdown-3';
 export const BOARD_ROWS = 200;
 export const SECTOR_MIN_PEERS = 8;
 
@@ -66,6 +85,11 @@ export interface SectorTest {
   sector: string; peers: number;
   wf_global: number; wf_sector: number; loo_global: number; loo_sector: number;
   kept: boolean;
+}
+export interface InterceptShift {
+  sector: string; peers: number;
+  raw_shift: number; shrink: number; used_shift: number; intercept: number;
+  loo_error: number;
 }
 export interface Validation {
   walk_forward: { global: number; sector: number; growth: number; sector_growth: number };
@@ -76,6 +100,11 @@ export interface Validation {
   growth_kept: boolean;
   growth_coef: number;
   peers: number;
+  intercept_shifts: InterceptShift[];
+  combined: {
+    baseline: { walk_forward: number; leave_one_out: number };
+    intercept: { walk_forward: number; leave_one_out: number };
+  };
 }
 
 export interface BoardRow {
@@ -203,6 +232,104 @@ function fitBySector(peers: SnapshotProtocol[]): Map<string, Fit> {
   return out;
 }
 
+/** Prior strength of the intercept shrinkage, fixed a priori (see the v11 header note). */
+export const INTERCEPT_SHRINK_K = 10;
+
+interface ShiftFit { raw: number; shrink: number; used: number; n: number; }
+
+/**
+ * Per-sector intercept shifts on the global slope: each eligible sector's peers' mean log
+ * residual on the global line, shrunk toward zero (the global intercept) by n/(n+K).
+ */
+function sectorShifts(peers: SnapshotProtocol[], global: Fit): Map<string, ShiftFit> {
+  const groups = new Map<string, SnapshotProtocol[]>();
+  for (const p of peers) {
+    const k = sectorOf(p);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k)!.push(p);
+  }
+  const out = new Map<string, ShiftFit>();
+  for (const [k, g] of groups) {
+    if (g.length < SECTOR_MIN_PEERS) continue;
+    const raw = g.reduce((s, p) => s + (Math.log(p.mcap_usd as number) - (global.a + global.b * Math.log(p.tvl_usd))), 0) / g.length;
+    const shrink = g.length / (g.length + INTERCEPT_SHRINK_K);
+    out.set(k, { raw, shrink, used: shrink * raw, n: g.length });
+  }
+  return out;
+}
+
+/** The v11 production predictor fitted on a peer fold: shared slope, shrunk sector intercepts. */
+function interceptPredictor(peers: SnapshotProtocol[]): (p: SnapshotProtocol) => number {
+  const g = fitLogLog(peers);
+  const shifts = sectorShifts(peers, g);
+  return (p) => {
+    const sh = shifts.get(sectorOf(p));
+    return (g.a + (sh ? sh.used : 0)) + g.b * Math.log(p.tvl_usd);
+  };
+}
+
+/**
+ * The per-sector keep/drop tests for full sector fits, run on an arbitrary peer fold
+ * (walk-forward within the sector against a global fit trained on the fold's own oldest
+ * 70%, leave-one-out within the sector against a global fit refit without each peer).
+ */
+function computeSectorTests(peerSet: SnapshotProtocol[]): SectorTest[] {
+  const chrono = [...peerSet].sort((a, b) =>
+    (a.listed_at ?? '9999').localeCompare(b.listed_at ?? '9999') || a.slug.localeCompare(b.slug));
+  const cut = Math.floor(chrono.length * 0.7);
+  const train = chrono.slice(0, cut);
+  const tests: SectorTest[] = [];
+  const bySectorPeers = new Map<string, SnapshotProtocol[]>();
+  for (const p of peerSet) {
+    const k = sectorOf(p);
+    if (!bySectorPeers.has(k)) bySectorPeers.set(k, []);
+    bySectorPeers.get(k)!.push(p);
+  }
+  for (const [sector, group] of bySectorPeers) {
+    if (group.length < SECTOR_MIN_PEERS) continue;
+    const chronoG = [...group].sort((a, b) =>
+      (a.listed_at ?? '9999').localeCompare(b.listed_at ?? '9999') || a.slug.localeCompare(b.slug));
+    const cutG = Math.floor(chronoG.length * 0.7);
+    const trainG = chronoG.slice(0, cutG); const testG = chronoG.slice(cutG);
+    let wfG = Infinity; let wfS = Infinity;
+    if (trainG.length >= 5 && testG.length >= 2) {
+      const gTrain = fitLogLog(train);
+      const sTrain = fitLogLog(trainG);
+      wfG = median(testG.map((p) => Math.abs(Math.log(p.mcap_usd as number) - (gTrain.a + gTrain.b * Math.log(p.tvl_usd)))));
+      wfS = median(testG.map((p) => Math.abs(Math.log(p.mcap_usd as number) - (sTrain.a + sTrain.b * Math.log(p.tvl_usd)))));
+    }
+    const looGErr: number[] = []; const looSErr: number[] = [];
+    for (let i = 0; i < group.length; i++) {
+      const restAll = peerSet.filter((q) => q !== group[i]);
+      const restSec = group.filter((_, j) => j !== i);
+      const gFit = fitLogLog(restAll); const sFit = fitLogLog(restSec);
+      const y = Math.log(group[i]!.mcap_usd as number); const x = Math.log(group[i]!.tvl_usd);
+      looGErr.push(Math.abs(y - (gFit.a + gFit.b * x)));
+      looSErr.push(Math.abs(y - (sFit.a + sFit.b * x)));
+    }
+    const looG = median(looGErr); const looS = median(looSErr);
+    tests.push({
+      sector, peers: group.length,
+      wf_global: round4(wfG), wf_sector: round4(wfS), loo_global: round4(looG), loo_sector: round4(looS),
+      kept: wfS <= wfG && looS <= looG,
+    });
+  }
+  tests.sort((a, b) => a.sector.localeCompare(b.sector));
+  return tests;
+}
+
+/** The predecessor (v2) production predictor on a fold: kept sectors' full fits, else global. */
+function binaryPredictor(peerSet: SnapshotProtocol[]): (p: SnapshotProtocol) => number {
+  const g = fitLogLog(peerSet);
+  const secs = fitBySector(peerSet);
+  const kept = new Set(computeSectorTests(peerSet).filter((t) => t.kept).map((t) => t.sector));
+  return (p) => {
+    const s = sectorOf(p);
+    const fit = kept.has(s) && secs.has(s) ? secs.get(s)! : g;
+    return fit.a + fit.b * Math.log(p.tvl_usd);
+  };
+}
+
 /** Growth tilt coefficient: OLS of the global fit's log residual on clamped 7d change. */
 function growthCoef(peers: SnapshotProtocol[], global: Fit): number {
   const pts = peers.filter((p) => p.change_7d !== null).map((p) => {
@@ -269,47 +396,48 @@ export function validate(peers: SnapshotProtocol[]): Validation {
   };
   // The growth term must beat the global fit on both tests to survive.
   const growthKept = wf.growth <= wf.global && loo.growth <= loo.global;
-  // The sector term is decided PER SECTOR: a sector fit is kept only for sectors whose own peers
-  // it predicts better than the global fit on both tests (walk-forward within the sector's peers
-  // and leave-one-out within the sector). Sectors that fail either test fall back to global.
-  const sectorTests: SectorTest[] = [];
-  const bySectorPeers = new Map<string, SnapshotProtocol[]>();
-  for (const p of peers) {
-    const k = sectorOf(p);
-    if (!bySectorPeers.has(k)) bySectorPeers.set(k, []);
-    bySectorPeers.get(k)!.push(p);
-  }
-  for (const [sector, group] of bySectorPeers) {
-    if (group.length < SECTOR_MIN_PEERS) continue;
-    const chronoG = [...group].sort((a, b) =>
-      (a.listed_at ?? '9999').localeCompare(b.listed_at ?? '9999') || a.slug.localeCompare(b.slug));
-    const cutG = Math.floor(chronoG.length * 0.7);
-    const trainG = chronoG.slice(0, cutG); const testG = chronoG.slice(cutG);
-    let wfG = Infinity; let wfS = Infinity;
-    if (trainG.length >= 5 && testG.length >= 2) {
-      const gTrain = fitLogLog(train);
-      const sTrain = fitLogLog(trainG);
-      wfG = median(testG.map((p) => Math.abs(Math.log(p.mcap_usd as number) - (gTrain.a + gTrain.b * Math.log(p.tvl_usd)))));
-      wfS = median(testG.map((p) => Math.abs(Math.log(p.mcap_usd as number) - (sTrain.a + sTrain.b * Math.log(p.tvl_usd)))));
-    }
-    const looGErr: number[] = []; const looSErr: number[] = [];
-    for (let i = 0; i < group.length; i++) {
-      const restAll = peers.filter((q) => q !== group[i]);
-      const restSec = group.filter((_, j) => j !== i);
-      const gFit = fitLogLog(restAll); const sFit = fitLogLog(restSec);
-      const y = Math.log(group[i]!.mcap_usd as number); const x = Math.log(group[i]!.tvl_usd);
-      looGErr.push(Math.abs(y - (gFit.a + gFit.b * x)));
-      looSErr.push(Math.abs(y - (sFit.a + sFit.b * x)));
-    }
-    const looG = median(looGErr); const looS = median(looSErr);
-    sectorTests.push({
-      sector, peers: group.length,
-      wf_global: round4(wfG), wf_sector: round4(wfS), loo_global: round4(looG), loo_sector: round4(looS),
-      kept: wfS <= wfG && looS <= looG,
-    });
-  }
-  sectorTests.sort((a, b) => a.sector.localeCompare(b.sector));
+  // The per-sector keep/drop tests for full sector fits are still computed and printed:
+  // they are the audit record of the predecessor rule (on this snapshot they keep only
+  // Dexs). v11 no longer prices with them — see the intercept term below.
+  const sectorTests = computeSectorTests(peers);
   const keptSectors = sectorTests.filter((t) => t.kept).map((t) => t.sector);
+  // v11 intercept term, fitted on the full peer set for production: each eligible
+  // sector's shrunk shift, its intercept on the shared slope, and its held-out error —
+  // the leave-one-out error of the shifted predictor within the sector's own peers
+  // (global fit and shift refit without each peer in turn, fold rules as in the gate).
+  const shiftFits = sectorShifts(peers, global);
+  const interceptShifts: InterceptShift[] = [...shiftFits.entries()].map(([sector, sh]) => {
+    const group = peers.filter((p) => sectorOf(p) === sector);
+    const errs = group.map((p) => {
+      const rest = peers.filter((q) => q !== p);
+      return Math.abs(Math.log(p.mcap_usd as number) - interceptPredictor(rest)(p));
+    });
+    return {
+      sector, peers: sh.n,
+      raw_shift: round4(sh.raw), shrink: round4(sh.shrink), used_shift: round4(sh.used),
+      intercept: round4(global.a + sh.used), loo_error: round4(median(errs)),
+    };
+  }).sort((a, b) => a.sector.localeCompare(b.sector));
+  // Combined held-out scores: every peer scored by the predictor production would
+  // actually use — the predecessor binary rule vs the v11 intercept model — with every
+  // decision (kept set, fits, shifts) derived from the training fold only. These are
+  // the numbers the v11 adoption gate was decided on, printed here so they can be audited.
+  const combinedFor = (make: (ps: SnapshotProtocol[]) => (p: SnapshotProtocol) => number): { wf: number; loo: number } => {
+    const wfPred = make(train);
+    const wfErr = median(test.map((p) => Math.abs(Math.log(p.mcap_usd as number) - wfPred(p))));
+    const looErrs: number[] = [];
+    for (let i = 0; i < peers.length; i++) {
+      const rest = peers.filter((_, j) => j !== i);
+      looErrs.push(Math.abs(Math.log(peers[i]!.mcap_usd as number) - make(rest)(peers[i]!)));
+    }
+    return { wf: wfErr, loo: median(looErrs) };
+  };
+  const combBase = combinedFor(binaryPredictor);
+  const combInt = combinedFor(interceptPredictor);
+  const combined = {
+    baseline: { walk_forward: round4(combBase.wf), leave_one_out: round4(combBase.loo) },
+    intercept: { walk_forward: round4(combInt.wf), leave_one_out: round4(combInt.loo) },
+  };
   const r = (o: Record<Variant, number>) => ({
     global: round4(o.global), sector: round4(o.sector), growth: round4(o.growth), sector_growth: round4(o.sector_growth),
   });
@@ -317,6 +445,7 @@ export function validate(peers: SnapshotProtocol[]): Validation {
     walk_forward: r(wf), leave_one_out: r(loo),
     sector_kept: keptSectors.length > 0, kept_sectors: keptSectors, sector_tests: sectorTests,
     growth_kept: growthKept, growth_coef: round4(g), peers: peers.length,
+    intercept_shifts: interceptShifts, combined,
   };
 }
 
@@ -393,9 +522,10 @@ export function buildRadar(snapshot: Snapshot): BuiltRadar {
   const peers = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
   const validation = validate(peers);
   const global = fitLogLog(peers);
-  const sectorFits = fitBySector(peers);
   const odds = launchOdds(snapshot);
-  const keptSectors = new Set(validation.kept_sectors);
+  // v11 pricing: one shared slope; a sector with a registered intercept shift is priced
+  // on that sector's intercept, every other sector on the global intercept.
+  const shiftFits = sectorShifts(peers, global);
 
   const index = new Map(snapshot.protocols.map((p) => [p.slug, p]));
   const chosen = new Map<string, SnapshotProtocol>();
@@ -409,24 +539,26 @@ export function buildRadar(snapshot: Snapshot): BuiltRadar {
   // v2 honesty inputs, all computed from the peer record at run time:
   // - peerMaxMult: the richest market-cap/TVL multiple observed among a peer set (rounded UP
   //   at 4dp so the stored figure never understates the cap the gate re-checks).
-  // - held-out error per fit variant: leave-one-out median abs log error (global variant from
-  //   the validation summary; a kept sector's own within-sector LOO from its sector test).
+  // - held-out error per predictor: leave-one-out median abs log error (global variant from
+  //   the validation summary; a shifted sector's own within-sector LOO under the shifted
+  //   predictor from the validation's intercept-shift record).
   const ceil4 = (n: number): number => Math.ceil(n * 1e4) / 1e4;
   const peerMaxMult = (set: SnapshotProtocol[]): number =>
     ceil4(Math.max(...set.map((q) => (q.mcap_usd as number) / q.tvl_usd)));
   const globalMaxMult = peerMaxMult(peers);
   const sectorMaxMult = new Map<string, number>();
-  const sectorLooErr = new Map<string, number>();
+  const shiftLooErr = new Map<string, number>();
   for (const t of validation.sector_tests) {
     const set = peers.filter((q) => sectorOf(q) === t.sector);
     if (set.length > 0) sectorMaxMult.set(t.sector, peerMaxMult(set));
-    if (Number.isFinite(t.loo_sector)) sectorLooErr.set(t.sector, t.loo_sector);
   }
+  for (const s of validation.intercept_shifts) shiftLooErr.set(s.sector, s.loo_error);
 
   const scored = [...chosen.values()].map((p) => {
     const sector = sectorOf(p);
-    const useSector = keptSectors.has(sector) && sectorFits.has(sector);
-    const fit = useSector ? sectorFits.get(sector)! : global;
+    const shift = shiftFits.get(sector);
+    const useSector = shift !== undefined;
+    const fit: Fit = useSector ? { a: global.a + shift!.used, b: global.b, n: shift!.n } : global;
     const g = p.change_7d === null ? 0 : Math.max(-60, Math.min(120, p.change_7d));
     const gMult = validation.growth_kept ? Math.exp(validation.growth_coef * g) : 1;
     // Base case: the fit's point estimate, winsorised at the richest multiple the peers
@@ -435,8 +567,10 @@ export function buildRadar(snapshot: Snapshot): BuiltRadar {
     const cap = Math.floor(p.tvl_usd * maxMult);
     const raw = Math.round(Math.exp(fit.a + fit.b * Math.log(p.tvl_usd)) * gMult);
     const implied = Math.max(1, Math.min(100_000_000_000_000, raw, cap));
-    // Scenario range: base scaled by e^(+/- held-out error of the variant used).
-    const err = useSector ? (sectorLooErr.get(sector) ?? validation.leave_one_out.sector) : validation.leave_one_out.global;
+    // Scenario range: base scaled by e^(+/- held-out error of the predictor used) —
+    // the shifted predictor's within-sector leave-one-out error for sector-priced rows,
+    // the global leave-one-out error for global rows.
+    const err = useSector ? (shiftLooErr.get(sector) ?? validation.combined.intercept.leave_one_out) : validation.leave_one_out.global;
     const low = Math.max(1, Math.round(implied * Math.exp(-err)));
     const high = Math.round(implied * Math.exp(err));
     return {
