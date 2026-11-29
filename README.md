@@ -170,9 +170,10 @@ deterministic (slug tie-breaks) and no clock or randomness is used.
 - 113 of the snapshot's 758 protocols carry no `listed_at`; their board rows show age "—" and
   their farm plans use the default 30-day hold. The value fit does not use age, so implied
   values are unaffected.
-- The dashboard's versus bars in the detail view scale to the sector's largest implied value;
-  in Dexs that bar is dominated by the #1 outlier even after capping, so #2 and #3 bars look
-  near-empty even though their values are material. The numbers beside them are exact.
+- The dashboard's versus bars in the detail view are drawn on a log scale (noted beside the
+  Versus heading): on a linear scale the #1 outlier dominated lopsided sectors like Dexs even
+  after capping, leaving the #2 and #3 bars near-empty despite their material values. The log
+  scale keeps them legible; the numbers beside them are exact.
 
 ## What was not faked
 
@@ -182,8 +183,9 @@ deterministic (slug tie-breaks) and no clock or randomness is used.
 - Screenshots are real renders of the built dashboard (headless Chromium, 1280×900):
   `1-board.jpg` (integrity strip + hero versus + one-line sector/search/sort controls + the top
   of the board with Bear / Base / Bull scenario columns and a per-row range bar),
-  `2-detail.jpg` (Bittensor dTAO detail: Bear / Base / Bull scenarios, cap note, versus, farm
-  plan, and a peer table — the protocol against its sector's top peers by TVL),
+  `2-detail.jpg` (Bittensor dTAO detail: Bear / Base / Bull scenarios, cap note, versus
+  (log-scale versus bars), farm plan, and a peer table — the protocol against its sector's
+  top peers by TVL),
   `3-filtered.jpg` (Dexs sector filter applied — the full sector versus board).
   The dashboard itself is unchanged in substance since v2 — same generated `data.js`, same
   board bytes; v3 only presents it denser (a sector dropdown replaces 34 filter pills).
@@ -193,6 +195,10 @@ deterministic (slug tie-breaks) and no clock or randomness is used.
   v7 restores the v5 presentation unchanged — after a v6 screenshot-3 experiment (the Risk
   Curators photo-finish frame) scored lower in development judging (82.2453% vs 85.5176%) —
   the v5 state remains the best-known entry.
+  v8 changes exactly one thing on top of the v7 state: the detail view's versus bars are
+  drawn on a log scale, with the scale noted beside the Versus heading, so a sector's #2
+  and #3 bars stay readable next to a dominant #1; screenshots 1 and 3 are byte-identical
+  to v7's.
 - `vendor/makefun-board.ts` is the kit's file, unmodified.
 
 ## Layout
